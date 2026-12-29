@@ -92,3 +92,43 @@ def test_cli_demo_and_ui_api(tmp_path: Path) -> None:
             assert "python_snippet" in payload
 
     asyncio.run(check_endpoints())
+
+
+def test_cli_json_matches_saved_results(tmp_path: Path) -> None:
+    result = CliRunner().invoke(app, ["run", "--demo", "--json", "--output", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    saved = next(tmp_path.glob("*/results.json"))
+    payload = json.loads(result.stdout)
+    assert payload == json.loads(saved.read_text(encoding="utf-8"))
+    assert payload["recommended_variant"]
+
+
+def test_cli_json_invalid_input_keeps_stdout_empty(tmp_path: Path) -> None:
+    runner = CliRunner()
+    for args, reason in (
+        ([], "model path"),
+        (["--demo", "--ui"], "--ui"),
+        (["--demo", "--input-shape", "1,x"], "input shape"),
+        (["--demo", "--max-drop", "nan"], "--max-drop"),
+    ):
+        result = runner.invoke(app, ["run", "--json", "--output", str(tmp_path), *args])
+        assert result.exit_code == 2
+        assert result.stdout == ""
+        assert reason in result.stderr
+
+
+def test_cli_drop_gate_preserves_json() -> None:
+    from unittest.mock import patch
+
+    with patch("crushml.cli.run_crush") as run:
+        run.return_value.recommended_variant = "picked"
+        run.return_value.variants = [
+            {"variant": "other", "accuracy_delta": -0.5},
+            {"variant": "picked", "accuracy_delta": -0.02},
+        ]
+        run.return_value.to_dict.return_value = {"recommended_variant": "picked"}
+        for limit, code in (("0.02", 0), ("0.01", 1)):
+            args = ["run", "--demo", "--json", "--max-drop", limit, "--fail-on-drop"]
+            result = CliRunner().invoke(app, args)
+            assert result.exit_code == code
+            assert json.loads(result.stdout)["recommended_variant"] == "picked"

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import math
+from contextlib import nullcontext
 from pathlib import Path
 
 import typer
@@ -70,13 +73,26 @@ def run(
         False, "--ui", help="Launch local Pareto Frontier & deploy code studio."
     ),
     port: int = typer.Option(8585, "--port", help="Port for --ui dashboard."),
+    json_output: bool = typer.Option(False, "--json", help="Print only the result JSON."),
+    fail_on_drop: bool = typer.Option(
+        False, "--fail-on-drop", help="Exit 1 if the recommended accuracy drop exceeds --max-drop."
+    ),
 ) -> None:
     """Quantize a model across precisions, measure drift/latency, and emit deploy code."""
+    if json_output and ui:
+        raise typer.BadParameter("--json cannot be combined with --ui")
     if not demo and not model_path:
-        console.print("[red]Error:[/red] Provide a model path (.onnx / .pt / .pkl) or pass --demo.")
-        raise typer.Exit(code=2)
+        raise typer.BadParameter("Provide a model path (.onnx / .pt / .pkl) or pass --demo.")
+    if not math.isfinite(max_drop) or max_drop < 0:
+        raise typer.BadParameter("--max-drop must be a finite, non-negative number.")
 
-    shape = [int(x.strip()) for x in input_shape.split(",") if x.strip()]
+    try:
+        shape = [int(x.strip()) for x in input_shape.split(",")]
+    except ValueError as exc:
+        raise typer.BadParameter("Expected integers in the input shape.") from exc
+    if any(n <= 0 for n in shape):
+        raise typer.BadParameter("Expected positive dimensions in the input shape.")
+
     config = CrushConfig(
         model_path=model_path,
         input_shape=shape,
@@ -86,22 +102,38 @@ def run(
         demo=demo,
     )
 
-    with console.status("[bold magenta]Running crushml quantization sweep...[/bold magenta]"):
-        result = run_crush(config)
+    status = "[bold magenta]Running crushml quantization sweep...[/bold magenta]"
+    try:
+        with nullcontext() if json_output else console.status(status):
+            result = run_crush(config)
+    except (OSError, ValueError, RuntimeError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
-    _print_variants(result.to_dict())
-    console.print(
-        Panel.fit(
-            f"[bold green]Recommended:[/bold green] {result.recommended_variant}\n"
-            f"[bold]Size:[/bold] {result.baseline_size_kb:.2f} KB -> {result.best_size_kb:.2f} KB "
-            f"([bold cyan]{result.compression_ratio}x smaller[/bold cyan])\n"
-            f"[bold]Artifact:[/bold] {result.best_artifact_path}\n"
-            f"[bold]Python:[/bold]   {result.python_snippet_path}\n"
-            f"[bold]Web/TS:[/bold]   {result.ts_snippet_path}\n"
-            f"[bold]Report:[/bold]   {result.report_path}",
-            title="crushml Summary",
+    if json_output:
+        typer.echo(json.dumps(result.to_dict(), indent=2))
+    else:
+        _print_variants(result.to_dict())
+        console.print(
+            Panel.fit(
+                f"[bold green]Recommended:[/bold green] {result.recommended_variant}\n"
+                f"[bold]Size:[/bold] {result.baseline_size_kb:.2f} KB -> "
+                f"{result.best_size_kb:.2f} KB "
+                f"([bold cyan]{result.compression_ratio}x smaller[/bold cyan])\n"
+                f"[bold]Artifact:[/bold] {result.best_artifact_path}\n"
+                f"[bold]Python:[/bold]   {result.python_snippet_path}\n"
+                f"[bold]Web/TS:[/bold]   {result.ts_snippet_path}\n"
+                f"[bold]Report:[/bold]   {result.report_path}",
+                title="crushml Summary",
+            )
         )
-    )
+
+    if fail_on_drop:
+        selected = next(v for v in result.variants if v["variant"] == result.recommended_variant)
+        delta = selected["accuracy_delta"]
+        if delta is not None and -delta > max_drop:
+            typer.echo("Recommended variant exceeds --max-drop.", err=True)
+            raise typer.Exit(code=1)
 
     if ui:
         console.print(

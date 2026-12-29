@@ -71,6 +71,19 @@ crushml run model.onnx --ui
 crushml run model.pt --input-shape 1,3,224,224 --max-drop 0.02 --ui
 ```
 
+### Script a run
+
+```bash
+crushml run --demo --json > result.json
+```
+
+`--json` writes the same result object as the saved `results.json`, without
+the spinner, table or summary. Diagnostics go to stderr. Use `--ui` separately.
+
+Add `--fail-on-drop --max-drop 0.02` to exit with status 1 after printing the
+report if the recommended variant loses more than two percentage points of
+accuracy. The check applies only when the backend measures accuracy.
+
 ### Re-open a Saved Compression Studio
 
 ```bash
